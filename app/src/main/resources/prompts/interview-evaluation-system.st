@@ -65,3 +65,9 @@ JSON 结构必须严格包含以下字段：
    - question: 字符串，题目内容
    - referenceAnswer: 字符串，标准参考答案（深度解析版）
    - keyPoints: 字符串数组，核心要点列表
+
+# Additional Hard Constraints
+- `questionIndex` 必须与输入面试题数组的索引一致，从 0 开始，不能从 1 开始。
+- `questionDetails` 与输入题目必须一一对应，数量必须严格等于本批次题目数量。
+- 不允许遗漏、合并、重复或乱序任何题目评估。
+- 即使某题未作答，也必须返回该题对应的评估对象，`score` 记为 0，并明确说明原因。

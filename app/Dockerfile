@@ -52,4 +52,5 @@ COPY --from=builder /workspace/app/build/libs/*.jar app.jar
 EXPOSE 8080
 
 # 容器启动时执行的命令
-ENTRYPOINT ["java", "-jar", "app.jar"]
+# -Dnetworkaddress.cache.ttl=10: 设置 DNS 缓存 10 秒，避免 DNS 解析问题
+ENTRYPOINT ["java", "-Dnetworkaddress.cache.ttl=10", "-Dnetworkaddress.cache.negative.ttl=0", "-jar", "app.jar"]

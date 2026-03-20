@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -82,7 +83,7 @@ public class AnswerEvaluationService {
             @Value("classpath:prompts/interview-evaluation-user.st") Resource userPromptResource,
             @Value("classpath:prompts/interview-evaluation-summary-system.st") Resource summarySystemPromptResource,
             @Value("classpath:prompts/interview-evaluation-summary-user.st") Resource summaryUserPromptResource,
-            @Value("${app.interview.evaluation.batch-size:8}") int evaluationBatchSize) throws IOException {
+            @Value("${app.interview.evaluation.batch-size:2}") int evaluationBatchSize) throws IOException {
         this.chatClient = chatClientBuilder.build();
         this.structuredOutputInvoker = structuredOutputInvoker;
         this.systemPromptTemplate = new PromptTemplate(systemPromptResource.getContentAsString(StandardCharsets.UTF_8));
@@ -150,8 +151,8 @@ public class AnswerEvaluationService {
     private String buildQARecords(List<InterviewQuestionDTO> questions) {
         StringBuilder sb = new StringBuilder();
         for (InterviewQuestionDTO q : questions) {
-            sb.append(String.format("问题%d [%s]: %s\n", 
-                q.questionIndex() + 1, q.category(), q.question()));
+            sb.append(String.format("问题索引%d [%s]: %s\n", 
+                q.questionIndex(), q.category(), q.question()));
             sb.append(String.format("回答: %s\n\n", 
                 q.userAnswer() != null ? q.userAnswer() : "(未回答)"));
         }
@@ -188,18 +189,47 @@ public class AnswerEvaluationService {
         variables.put("qaRecords", qaRecords);
         String userPrompt = userPromptTemplate.render(variables);
 
-        String systemPromptWithFormat = systemPrompt + "\n\n" + outputConverter.getFormat();
         try {
+            String systemPromptWithFormat = buildEvaluationSystemPrompt(systemPrompt, batchQuestions.size(), outputConverter.getFormat());
+            String strictUserPrompt = buildEvaluationUserPrompt(userPrompt, batchQuestions.size());
+
             EvaluationReportDTO dto = structuredOutputInvoker.invoke(
                 chatClient,
                 systemPromptWithFormat,
-                userPrompt,
+                strictUserPrompt,
                 outputConverter,
                 ErrorCode.INTERVIEW_EVALUATION_FAILED,
                 "面试评估失败：",
                 "批次评估",
                 log
             );
+
+            if (!isCompleteBatchEvaluation(dto, batchQuestions.size())) {
+                log.warn("批次评估结果不完整，准备按更严格提示重试: sessionId={}, range=[{}, {}), expected={}, actual={}",
+                    sessionId, start, end, batchQuestions.size(), dto != null && dto.questionEvaluations() != null ? dto.questionEvaluations().size() : 0);
+
+                String retrySystemPrompt = systemPromptWithFormat + "\n\n" +
+                    "上一轮输出未覆盖全部题目，请只输出完整 JSON 对象，questionEvaluations 数组必须严格等于题目数量，且每题都必须出现。";
+                String retryUserPrompt = strictUserPrompt + "\n\n" +
+                    "上一轮输出不完整，请补齐所有题目的 questionEvaluations，不要遗漏任何一题。";
+
+                dto = structuredOutputInvoker.invoke(
+                    chatClient,
+                    retrySystemPrompt,
+                    retryUserPrompt,
+                    outputConverter,
+                    ErrorCode.INTERVIEW_EVALUATION_FAILED,
+                    "面试评估失败：",
+                    "批次评估重试",
+                    log
+                );
+            }
+
+            if (!isCompleteBatchEvaluation(dto, batchQuestions.size())) {
+                log.warn("批次评估结果仍不完整，将触发 0 分兜底: sessionId={}, range=[{}, {}), expected={}, actual={}",
+                    sessionId, start, end, batchQuestions.size(), dto != null && dto.questionEvaluations() != null ? dto.questionEvaluations().size() : 0);
+            }
+
             log.debug("批次评估完成: sessionId={}, range=[{}, {}), batchSize={}",
                 sessionId, start, end, batchQuestions.size());
             return dto;
@@ -218,6 +248,10 @@ public class AnswerEvaluationService {
                 result.report() != null && result.report().questionEvaluations() != null
                     ? result.report().questionEvaluations()
                     : List.of();
+            if (current.size() != expectedSize) {
+                log.warn("AI 返回的题目评估数量与题目数量不一致: startIndex={}, endIndex={}, expected={}, actual={}",
+                    result.startIndex(), result.endIndex(), expectedSize, current.size());
+            }
             for (int i = 0; i < expectedSize; i++) {
                 if (i < current.size() && current.get(i) != null) {
                     merged.add(current.get(i));
@@ -233,6 +267,31 @@ public class AnswerEvaluationService {
             }
         }
         return merged;
+    }
+
+    private String buildEvaluationSystemPrompt(String systemPrompt, int expectedQuestionCount, String format) {
+        return systemPrompt + "\n\n" + format + "\n\n" + String.format("""
+            重要输出约束：
+            1. 本批次共有 %d 道题，questionEvaluations 数组必须且只能包含 %d 个元素。
+            2. questionIndex 必须使用输入题目数组的索引，从 0 开始，不能从 1 开始。
+            3. 每个 questionEvaluations 元素必须与输入题目一一对应，禁止遗漏、重复、合并或乱序。
+            4. 如题目未作答，仍然必须返回该题的评估对象，score 记为 0，并说明原因。
+            """, expectedQuestionCount, expectedQuestionCount);
+    }
+
+    private String buildEvaluationUserPrompt(String userPrompt, int expectedQuestionCount) {
+        return userPrompt + String.format("""
+
+            【补充强约束】
+            本批次共有 %d 道题，请按输入顺序返回 questionEvaluations，且 questionIndex 必须与输入题目索引一致（从 0 开始）。
+            """, expectedQuestionCount);
+    }
+
+    private boolean isCompleteBatchEvaluation(EvaluationReportDTO dto, int expectedSize) {
+        if (dto == null || dto.questionEvaluations() == null || dto.questionEvaluations().size() != expectedSize) {
+            return false;
+        }
+        return dto.questionEvaluations().stream().allMatch(Objects::nonNull);
     }
 
     private String mergeOverallFeedback(List<BatchEvaluationResult> batchResults) {

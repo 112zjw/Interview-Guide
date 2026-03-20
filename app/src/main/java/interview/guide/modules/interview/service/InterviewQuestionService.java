@@ -82,11 +82,13 @@ public class InterviewQuestionService {
      * @return 面试问题列表
      */
     public List<InterviewQuestionDTO> generateQuestions(String resumeText, int questionCount, List<String> historicalQuestions) {
-        log.info("开始生成面试问题，简历长度: {}, 问题数量: {}, 历史问题数: {}", 
-            resumeText.length(), questionCount, historicalQuestions != null ? historicalQuestions.size() : 0);
+        int mainQuestionCount = Math.max(1, questionCount / (1 + followUpCount));
         
-        // 计算各类型问题数量
-        QuestionDistribution distribution = calculateDistribution(questionCount);
+        log.info("开始生成面试问题，简历长度: {}, 目标总题数: {}, 主问题数: {}, 历史问题数: {}", 
+            resumeText.length(), questionCount, mainQuestionCount, historicalQuestions != null ? historicalQuestions.size() : 0);
+        
+        // 计算各类型问题数量 (基于主问题数)
+        QuestionDistribution distribution = calculateDistribution(mainQuestionCount);
         
         try {
             // 加载系统提示词
@@ -94,7 +96,7 @@ public class InterviewQuestionService {
             
             // 加载用户提示词并填充变量
             Map<String, Object> variables = new HashMap<>();
-            variables.put("questionCount", questionCount);
+            variables.put("questionCount", mainQuestionCount);
             variables.put("projectCount", distribution.project);
             variables.put("mysqlCount", distribution.mysql);
             variables.put("redisCount", distribution.redis);
@@ -147,7 +149,7 @@ public class InterviewQuestionService {
         } catch (Exception e) {
             log.error("生成面试问题失败: {}", e.getMessage(), e);
             // 返回默认问题集
-            return generateDefaultQuestions(questionCount);
+            return generateDefaultQuestions(mainQuestionCount);
         }
     }
 
@@ -162,16 +164,37 @@ public class InterviewQuestionService {
      * 计算各类型问题分布
      */
     private QuestionDistribution calculateDistribution(int total) {
-        int project = Math.max(1, (int) Math.round(total * PROJECT_RATIO));
-        int mysql = Math.max(1, (int) Math.round(total * MYSQL_RATIO));
-        int redis = Math.max(1, (int) Math.round(total * REDIS_RATIO));
-        int javaBasic = Math.max(1, (int) Math.round(total * JAVA_BASIC_RATIO));
+        if (total <= 0) return new QuestionDistribution(0, 0, 0, 0, 0, 0, 0);
+
+        int project = (int) Math.round(total * PROJECT_RATIO);
+        int mysql = (int) Math.round(total * MYSQL_RATIO);
+        int redis = (int) Math.round(total * REDIS_RATIO);
+        int javaBasic = (int) Math.round(total * JAVA_BASIC_RATIO);
         int javaCollection = (int) Math.round(total * JAVA_COLLECTION_RATIO);
         int javaConcurrent = (int) Math.round(total * JAVA_CONCURRENT_RATIO);
-        int spring = total - project - mysql - redis - javaBasic - javaCollection - javaConcurrent;
         
-        // 确保至少有1个
-        spring = Math.max(0, spring);
+        int allocated = project + mysql + redis + javaBasic + javaCollection + javaConcurrent;
+        
+        // 处理舍入导致的超出或不足
+        while (allocated > total) {
+            if (project > 0) { project--; allocated--; }
+            else if (mysql > 0) { mysql--; allocated--; }
+            else if (redis > 0) { redis--; allocated--; }
+            else if (javaBasic > 0) { javaBasic--; allocated--; }
+            else if (javaCollection > 0) { javaCollection--; allocated--; }
+            else if (javaConcurrent > 0) { javaConcurrent--; allocated--; }
+        }
+        
+        int spring = total - allocated;
+        
+        // 保证至少有1个项目问题（如果总数允许）
+        if (project == 0 && total >= 3) {
+            project = 1;
+            if (spring > 0) spring--;
+            else if (mysql > 0) mysql--;
+            else if (redis > 0) redis--;
+            else if (javaBasic > 0) javaBasic--;
+        }
         
         return new QuestionDistribution(project, mysql, redis, javaBasic, javaCollection, javaConcurrent, spring);
     }

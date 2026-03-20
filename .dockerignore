@@ -1,0 +1,18 @@
+.git
+.idea/
+.gradle/
+.vscode/
+
+# app build artifacts
+build/
+app/build/
+app/out/
+
+# frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+
+# temp files
+*.log
+.DS_Store
+.env
